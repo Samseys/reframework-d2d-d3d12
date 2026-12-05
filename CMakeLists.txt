@@ -1,9 +1,12 @@
 cmake_minimum_required(VERSION 3.25)
 project(reframework-d2d)
+
+# Static CRT, so the plugin needs no runtime DLLs.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 include (cmake/CPM.cmake)
 
 CPMAddPackage("gh:nemtrif/utfcpp@4.0.5")
-CPMAddPackage("gh:ThePhD/sol2@3.3.0")
+CPMAddPackage("gh:ThePhD/sol2@3.5.0")
 CPMAddPackage(
     NAME lua
     GITHUB_REPOSITORY lua/lua

@@ -1,3 +1,7 @@
+-- Some mods check for d2d with require("reframework-d2d"), which runs this file a second time.
+if _G.reframework_d2d_settings_loaded then return end
+_G.reframework_d2d_settings_loaded = true
+
 local cfg = json.load_file("reframework-d2d.json")
 
 re.on_config_save(

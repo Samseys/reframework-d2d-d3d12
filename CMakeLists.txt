@@ -34,7 +34,9 @@ add_library(reframework-d2d SHARED
     src/D3D12Renderer.cpp
     src/DrawList.cpp
     src/GpuTextures.cpp
+    src/Mesh.cpp
     src/Plugin.cpp
+    src/Tessellator.cpp
     src/D3D12CommandContext.cpp
 )
 target_include_directories(reframework-d2d PRIVATE 

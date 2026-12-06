@@ -1,13 +1,46 @@
-# REFramework Direct 2D
-This is an [REFramework](https://github.com/praydog/REFramework) plugin that adds a Direct2D scripting API.
+# reframework-d2d-d3d12
+An [REFramework](https://github.com/praydog/REFramework) plugin that adds a 2D drawing scripting API, the `d2d` API
+of [cursey/reframework-d2d](https://github.com/cursey/reframework-d2d), drawn with its own D3D12 renderer instead of
+Direct2D.
+
+## How it differs from reframework-d2d
+It's a drop-in replacement that also works under Proton on Linux. The `d2d` API is the same, so existing scripts don't need any changes. The file names are the same too (`reframework-d2d.dll`, `reframework-d2d.lua`), so installing it overwrites the original.
+
+The original draws with Direct2D, which runs on top of D3D11On12, and that doesn't work reliably under Proton. This version turns shapes into anti-aliased triangles itself and draws them with D3D12, directly into the game's frame. Text is still laid out by DirectWrite, so font matching, fallback and kerning are the same, and the glyphs are drawn from a cache. If DirectWrite's own fallback finds no font for a character, the plugin uses an installed font that has it. Under Proton this is what makes emoji show up, since Wine's fallback only looks for fonts that Proton doesn't ship.
+
+Scripts and drawing no longer wait on each other, and new images or text never make the game's GPU queue wait. Using the API wrong, like drawing outside a draw function, passing `nil` fonts, images or text, or passing text that isn't valid UTF-8, raises a Lua error instead of crashing the game.
+
+## Installing
+Copy `reframework-d2d.dll` to `<gamedir>\reframework\plugins` and `scripts\autorun\reframework-d2d.lua` to
+`<gamedir>\reframework\autorun`.
 
 ## Building
 Currently suggest building in RelWithDebInfo so that when issues arise you can debug and fix them.
 ```
-git clone https://github.com/cursey/reframework-d2d.git
-cd reframework-d2d
+git clone https://github.com/Samseys/reframework-d2d-d3d12.git
+cd reframework-d2d-d3d12
 cmake -B build
 cmake --build build --config RelWithDebInfo
+```
+
+### Building on Linux
+The plugin must use MSVC's ABI like REFramework (a MinGW build crashes when a Lua error is raised), so it's built
+with clang-cl, lld-link and the LLVM tools against a copy of the MSVC headers and libraries:
+```
+cmake -B build-msvc -DCMAKE_TOOLCHAIN_FILE=cmake/clang-cl.cmake -DMSVC_SYSROOT=/path/to/msvc-sysroot -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build-msvc
+```
+`MSVC_SYSROOT` holds `VC/Tools/MSVC/<version>/{include,lib/x64}` and
+`Windows Kits/10/{Include,Lib}/<version>` (`ucrt`, `um`, `shared`, `winrt`), copied from a Visual Studio
+install or downloaded with [msvc-wine](https://github.com/mstorsjo/msvc-wine). The headers spell file names with
+inconsistent case, so on a case-sensitive file system the sysroot also needs lowercase aliases for them.
+
+### Tests
+The tessellator is plain C++ and has tests that build natively on any OS:
+```
+cmake -S tests -B build-tests
+cmake --build build-tests
+ctest --test-dir build-tests --output-on-failure
 ```
 
 ## Example

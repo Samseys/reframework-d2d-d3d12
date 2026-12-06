@@ -12,7 +12,7 @@ re.on_config_save(
 
 re.on_draw_ui(
     function()
-        if not imgui.collapsing_header("REFramework D2D") then return end
+        if not imgui.collapsing_header("REFramework D2D (D3D12)") then return end
 
         local changed, value = imgui.slider_int("Max Update Rate", cfg.max_update_rate, 1, 300)
         if changed then 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(reframework-d2d)
+project(reframework-d2d-d3d12)
 
 # Static CRT, so the plugin needs no runtime DLLs.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

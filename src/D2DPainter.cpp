@@ -50,6 +50,7 @@ void D2DPainter::begin(Mesh& mesh, GpuTextures& textures) {
     m_mesh = &mesh;
     m_textures = &textures;
     m_white = textures.get(m_white_texture).ptr;
+    D2DFont::start_update();
     GlyphCache::get().start_update();
 }
 

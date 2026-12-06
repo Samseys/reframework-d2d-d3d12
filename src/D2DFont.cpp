@@ -105,11 +105,32 @@ D2DFont::D2DFont(
     use_font_fallback(m_format.Get());
 }
 
+void D2DFont::move_to_current_update() {
+    const auto update = s_update.load();
+    if (update == m_shaped_update) {
+        return;
+    }
+    if (update == m_shaped_update + 1) {
+        m_shaped_previous = std::move(m_shaped);
+    } else {
+        m_shaped_previous.clear();
+    }
+    m_shaped.clear();
+    m_shaped_update = update;
+}
+
 std::shared_ptr<const ShapedText> D2DFont::shape(const std::string& text) {
     {
         std::scoped_lock _{m_shaped_mutex};
-        if (auto shaped = m_shaped.get(text)) {
-            return shaped->get();
+        move_to_current_update();
+        if (auto found = m_shaped.find(text); found != m_shaped.end()) {
+            return found->second;
+        }
+        if (auto found = m_shaped_previous.find(text); found != m_shaped_previous.end()) {
+            auto shaped = found->second;
+            m_shaped_previous.erase(found);
+            m_shaped.emplace(text, shaped);
+            return shaped;
         }
     }
 
@@ -126,7 +147,8 @@ std::shared_ptr<const ShapedText> D2DFont::shape(const std::string& text) {
     auto shaped = ShapedText::build(layout.Get());
 
     std::scoped_lock _{m_shaped_mutex};
-    m_shaped.put(text, shaped);
+    move_to_current_update();
+    m_shaped.emplace(text, shaped);
     return shaped;
 }
 

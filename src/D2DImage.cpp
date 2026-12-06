@@ -62,4 +62,12 @@ D2DImage::D2DImage(ComPtr<IWICImagingFactory> wic, std::filesystem::path filepat
         return {};
     };
     m_texture = std::make_shared<CpuTexture>(CpuTexture::Format::RGBA8, (int)width, (int)height, std::move(pixels), reload);
+
+    s_live_bytes += bytes();
+    ++s_live_count;
+}
+
+D2DImage::~D2DImage() {
+    s_live_bytes -= bytes();
+    --s_live_count;
 }

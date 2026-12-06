@@ -539,7 +539,13 @@ void on_begin_rendering() try {
 
         g_plugin->cmds = nullptr;
         g_plugin->drawlist.publish(g_plugin->recorder);
-        g_plugin->d2d_next_frame_time = now + std::chrono::duration_cast<std::chrono::milliseconds>(g_plugin->d2d_update_interval);
+        // From the deadline, not from now, or every update runs late by part of a frame. More than an interval behind
+        // (a hitch): start over from now.
+        const auto interval = std::chrono::duration_cast<Clock::duration>(g_plugin->d2d_update_interval);
+        g_plugin->d2d_next_frame_time += interval;
+        if (g_plugin->d2d_next_frame_time <= now) {
+            g_plugin->d2d_next_frame_time = now + interval;
+        }
     }
 } catch (const std::exception& e) {
     handle_error_message(e.what());

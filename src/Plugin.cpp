@@ -1,5 +1,8 @@
+#include <atomic>
 #include <chrono>
 #include <memory>
+#include <mutex>
+#include <string>
 #include <vector>
 
 #include "reframework/API.hpp"
@@ -13,18 +16,25 @@ using API = reframework::API;
 using Clock = std::chrono::high_resolution_clock;
 
 struct Plugin {
+    // Render thread only; the game thread reads has_renderer and surface_width/height.
     std::unique_ptr<D3D12Renderer> d3d12{};
     D2DPainter* d2d{};
-    std::vector<sol::protected_function> draw_fns{};
-    std::vector<sol::protected_function> init_fns{};
+    std::atomic<bool> has_renderer{};
+    std::atomic<int> surface_width{};
+    std::atomic<int> surface_height{};
+    std::vector<sol::protected_function> draw_fns{}; // under the Lua lock
+    std::vector<sol::protected_function> init_fns{}; // under the Lua lock
+    std::atomic<bool> has_draw_fns{};                // read by the render thread
     lua_State* lua{};
-    bool needs_init{};
+    std::atomic<bool> needs_init{};
     DrawList drawlist{};
-    DrawList::CommandLock* cmds{};
+    DrawList::Recorder recorder{}; // game thread, under the Lua lock
+    DrawList::Recorder* cmds{};    // set while draw functions run
     Clock::time_point d2d_next_frame_time{Clock::now()};
     const std::chrono::duration<double> DEFAULT_UPDATE_INTERVAL{1.0 / 60.0};
     std::chrono::duration<double> d2d_update_interval{DEFAULT_UPDATE_INTERVAL};
-    bool update_d2d{};
+    std::vector<DrawList::Command> painting{}; // render thread
+    std::mutex last_script_error_mutex{}; // set from both threads
     std::string last_script_error{};
 };
 
@@ -41,7 +51,13 @@ BOOL APIENTRY DllMain(HMODULE, DWORD reason, LPVOID) {
 void handle_error_message(const std::string& msg) {
     OutputDebugStringA(msg.c_str());
 
+    std::scoped_lock _{g_plugin->last_script_error_mutex};
     g_plugin->last_script_error = msg;
+}
+
+std::string get_last_script_error() {
+    std::scoped_lock _{g_plugin->last_script_error_mutex};
+    return g_plugin->last_script_error;
 }
 
 auto get_d2d_max_updaterate() {
@@ -138,13 +154,12 @@ void on_ref_lua_state_created(lua_State* l) try {
 
     detail["get_max_updaterate"] = []() { return get_d2d_max_updaterate(); };
     detail["set_max_updaterate"] = [](double fps) { set_d2d_max_updaterate(fps); };
-    detail["get_last_error"] = []() {
-        return g_plugin->last_script_error;
-    };
+    detail["get_last_error"] = []() { return get_last_script_error(); };
     d2d["detail"] = detail;
     d2d["register"] = [](sol::protected_function init_fn, sol::protected_function draw_fn) {
         g_plugin->init_fns.emplace_back(init_fn);
         g_plugin->draw_fns.emplace_back(draw_fn);
+        g_plugin->has_draw_fns = true;
         g_plugin->needs_init = true;
     };
     d2d["create_font"] = [](const char* name, int size, sol::object bold_obj, sol::object italic_obj) {
@@ -254,10 +269,9 @@ void on_ref_lua_state_created(lua_State* l) try {
         g_plugin->cmds->outline_ring(x, y, outerR, innerR, startAngle, sweepAngle, thickness, color, clockwise);
     };
     d2d["surface_size"] = [](sol::this_state s) {
-        auto [w, h] = g_plugin->d2d->surface_size();
         sol::variadic_results results{};
-        results.push_back(sol::make_object(s, w));
-        results.push_back(sol::make_object(s, h));
+        results.push_back(sol::make_object(s, g_plugin->surface_width.load()));
+        results.push_back(sol::make_object(s, g_plugin->surface_height.load()));
         return results;
     };
     lua["d2d"] = d2d;
@@ -268,10 +282,15 @@ void on_ref_lua_state_created(lua_State* l) try {
 }
 
 void on_ref_lua_state_destroyed(lua_State* l) try {
-    g_plugin->drawlist.acquire().commands.clear();
+    g_plugin->drawlist.clear();
+    g_plugin->recorder.commands.clear();
+    g_plugin->has_draw_fns = false;
     g_plugin->draw_fns.clear();
     g_plugin->init_fns.clear();
-    g_plugin->last_script_error.clear();
+    {
+        std::scoped_lock _{g_plugin->last_script_error_mutex};
+        g_plugin->last_script_error.clear();
+    }
     g_plugin->lua = nullptr;
 } catch (const std::exception& e) {
     handle_error_message(e.what());
@@ -279,7 +298,8 @@ void on_ref_lua_state_destroyed(lua_State* l) try {
 }
 
 void on_ref_device_reset() try {
-    g_plugin->drawlist.acquire().commands.clear();
+    g_plugin->has_renderer = false;
+    g_plugin->drawlist.clear();
     g_plugin->d2d = nullptr;
     g_plugin->d3d12.reset();
 } catch (const std::exception& e) {
@@ -288,7 +308,9 @@ void on_ref_device_reset() try {
 }
 
 void on_ref_frame() try {
-    if (g_plugin->draw_fns.empty()) {
+    if (!g_plugin->has_draw_fns) {
+        // Lua reset: release the old scripts' fonts and images.
+        g_plugin->painting.clear();
         return;
     }
 
@@ -297,7 +319,12 @@ void on_ref_frame() try {
         g_plugin->d3d12 = std::make_unique<D3D12Renderer>((IDXGISwapChain*)renderer_data->swapchain, (ID3D12Device*)renderer_data->device,
             (ID3D12CommandQueue*)renderer_data->command_queue);
         g_plugin->d2d = g_plugin->d3d12->get_d2d().get();
+
+        auto [w, h] = g_plugin->d2d->surface_size();
+        g_plugin->surface_width = w;
+        g_plugin->surface_height = h;
         g_plugin->needs_init = true;
+        g_plugin->has_renderer = true;
     }
 
     // Just return if we need init since its not ready yet.
@@ -305,11 +332,11 @@ void on_ref_frame() try {
         return;
     }
 
+    const bool update_d2d = g_plugin->drawlist.take(g_plugin->painting);
+
     g_plugin->d3d12->render(
         [](D2DPainter& d2d) {
-            auto cmds_lock = g_plugin->drawlist.acquire();
-
-            for (auto&& cmd : cmds_lock.commands) {
+            for (auto&& cmd : g_plugin->painting) {
                 switch (cmd.type) {
                 case DrawList::CommandType::TEXT:
                     g_plugin->d2d->text(cmd.font_resource, cmd.str, cmd.text.x, cmd.text.y, cmd.text.color);
@@ -382,20 +409,19 @@ void on_ref_frame() try {
                 }
             }
         },
-        g_plugin->update_d2d);
-
-    g_plugin->update_d2d = false;
+        update_d2d);
 } catch (const std::exception& e) {
     handle_error_message(e.what());
     // g_plugin->ref->functions->log_plugin->error(e.what());
 }
 
 void on_begin_rendering() try {
-    if (g_plugin->d3d12 == nullptr) {
+    if (!g_plugin->has_renderer) {
         return;
     }
 
-    if (g_plugin->needs_init) {
+    // Cleared first, so a renderer recreated meanwhile asks again.
+    if (g_plugin->needs_init.exchange(false)) {
         auto _ = API::LuaLock{};
 
         for (const auto& init_fn : g_plugin->init_fns) {
@@ -411,18 +437,14 @@ void on_begin_rendering() try {
                 API::get()->log_error("[reframework-d2d] [on_ref_lua_device_reset] %s", e.what());
             }
         }
-
-        g_plugin->needs_init = false;
     }
 
     auto now = Clock::now();
 
     if (now >= g_plugin->d2d_next_frame_time) {
         auto lua_lock = API::LuaLock{};
-        auto cmds_lock = g_plugin->drawlist.acquire();
-        g_plugin->cmds = &cmds_lock;
-
-        cmds_lock.commands.clear();
+        g_plugin->recorder.commands.clear();
+        g_plugin->cmds = &g_plugin->recorder;
 
         for (const auto& draw_fn : g_plugin->draw_fns) {
             try {
@@ -437,8 +459,8 @@ void on_begin_rendering() try {
         }
 
         g_plugin->cmds = nullptr;
+        g_plugin->drawlist.publish(g_plugin->recorder);
         g_plugin->d2d_next_frame_time = now + std::chrono::duration_cast<std::chrono::milliseconds>(g_plugin->d2d_update_interval);
-        g_plugin->update_d2d = true;
     }
 } catch (const std::exception& e) {
     handle_error_message(e.what());

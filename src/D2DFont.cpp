@@ -94,10 +94,14 @@ D2DFont::D2DFont(
 }
 
 std::shared_ptr<const ShapedText> D2DFont::shape(const std::string& text) {
-    if (auto shaped = m_shaped.get(text)) {
-        return shaped->get();
+    {
+        std::scoped_lock _{m_shaped_mutex};
+        if (auto shaped = m_shaped.get(text)) {
+            return shaped->get();
+        }
     }
 
+    // Laid out outside the lock: a race only lays it out twice.
     ComPtr<IDWriteTextLayout> layout{};
     std::wstring wide_text{};
 
@@ -108,6 +112,8 @@ std::shared_ptr<const ShapedText> D2DFont::shape(const std::string& text) {
     }
 
     auto shaped = ShapedText::build(layout.Get());
+
+    std::scoped_lock _{m_shaped_mutex};
     m_shaped.put(text, shaped);
     return shaped;
 }

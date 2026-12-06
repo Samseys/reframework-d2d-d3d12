@@ -153,9 +153,8 @@ public:
         std::shared_ptr<D2DImage> image_resource{};
     };
 
-    struct [[nodiscard]] CommandLock {
-        std::vector<Command>& commands;
-        std::scoped_lock<std::mutex> lock;
+    struct Recorder {
+        std::vector<Command> commands;
 
         void text(std::shared_ptr<D2DFont>& font, std::string text, float x, float y, unsigned int color);
         void fill_rect(float x, float y, float w, float h, unsigned int color);
@@ -175,9 +174,34 @@ public:
             unsigned int color, bool clockwise);
     };
 
-    auto acquire() { return CommandLock{m_commands, std::scoped_lock{m_commands_mux}}; }
+    // Each thread swaps its own list with the ready slot, so the lock is only held for a swap.
+
+    // Game thread. Replaces a frame that wasn't taken yet.
+    void publish(Recorder& recorder) {
+        std::scoped_lock _{m_ready_mux};
+        std::swap(m_ready, recorder.commands);
+        m_has_ready = true;
+    }
+
+    // Render thread. False when nothing new was published.
+    bool take(std::vector<Command>& commands) {
+        std::scoped_lock _{m_ready_mux};
+        if (!m_has_ready) {
+            return false;
+        }
+        std::swap(m_ready, commands);
+        m_has_ready = false;
+        return true;
+    }
+
+    void clear() {
+        std::scoped_lock _{m_ready_mux};
+        m_ready.clear();
+        m_has_ready = false;
+    }
 
 private:
-    std::vector<Command> m_commands{};
-    std::mutex m_commands_mux{};
+    std::vector<Command> m_ready{};
+    bool m_has_ready{};
+    std::mutex m_ready_mux{};
 };

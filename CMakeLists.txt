@@ -34,6 +34,7 @@ add_library(reframework-d2d SHARED
     src/D3D12Renderer.cpp
     src/DrawList.cpp
     src/Factories.cpp
+    src/FontFallback.cpp
     src/GlyphCache.cpp
     src/GpuTextures.cpp
     src/Mesh.cpp

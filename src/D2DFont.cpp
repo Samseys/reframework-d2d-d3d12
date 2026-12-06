@@ -3,7 +3,17 @@
 #include "utf8.h"
 
 #include "D2DFont.hpp"
+#include "FontFallback.hpp"
 #include "reframework/API.hpp"
+
+namespace {
+void use_font_fallback(IDWriteTextFormat* format) {
+    Microsoft::WRL::ComPtr<IDWriteTextFormat1> format1{};
+    if (FAILED(format->QueryInterface(IID_PPV_ARGS(&format1))) || FAILED(format1->SetFontFallback(font_fallback()))) {
+        throw std::runtime_error{"Failed to set the DWrite font fallback"};
+    }
+}
+} // namespace
 
 D2DFont::D2DFont(ComPtr<IDWriteFactory5> dwrite, const std::string& family, int size, bool bold, bool italic)
     : m_dwrite{dwrite} {
@@ -14,6 +24,7 @@ D2DFont::D2DFont(ComPtr<IDWriteFactory5> dwrite, const std::string& family, int 
             italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"en-us", &m_format))) {
         throw std::runtime_error{"Failed to create DWrite text format"};
     }
+    use_font_fallback(m_format.Get());
 }
 
 D2DFont::D2DFont(
@@ -91,6 +102,7 @@ D2DFont::D2DFont(
             italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"en-us", &m_format))) {
         throw std::runtime_error{"Failed to create DWrite text format"};
     }
+    use_font_fallback(m_format.Get());
 }
 
 std::shared_ptr<const ShapedText> D2DFont::shape(const std::string& text) {

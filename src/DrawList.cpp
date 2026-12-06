@@ -1,4 +1,26 @@
+#include <algorithm>
+#include <cstring>
+
 #include "DrawList.hpp"
+
+namespace {
+using Command = DrawList::Command;
+
+// Every command type's parameters share the union's storage.
+constexpr size_t PARAMS_SIZE = std::max({sizeof(Command::text), sizeof(Command::fill_rect), sizeof(Command::outline_rect),
+    sizeof(Command::rounded_rect), sizeof(Command::fill_rounded_rect), sizeof(Command::quad), sizeof(Command::fill_quad),
+    sizeof(Command::line), sizeof(Command::image), sizeof(Command::fill_circle), sizeof(Command::circle), sizeof(Command::pie),
+    sizeof(Command::outline_pie), sizeof(Command::ring), sizeof(Command::outline_ring)});
+} // namespace
+
+DrawList::Command::Command() {
+    std::memset((void*)&text, 0, PARAMS_SIZE);
+}
+
+bool DrawList::Command::operator==(const Command& other) const {
+    return type == other.type && std::memcmp(&text, &other.text, PARAMS_SIZE) == 0 && str == other.str &&
+           font_resource == other.font_resource && image_resource == other.image_resource;
+}
 
 void DrawList::Recorder::text(std::shared_ptr<D2DFont>& font, std::string text, float x, float y, unsigned int color) {
     Command cmd{};

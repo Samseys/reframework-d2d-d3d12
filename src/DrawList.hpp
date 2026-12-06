@@ -151,6 +151,11 @@ public:
         std::string str{};
         std::shared_ptr<D2DFont> font_resource{};
         std::shared_ptr<D2DImage> image_resource{};
+
+        // Zeroes the parameters, padding included, so equal commands have equal bytes.
+        Command();
+
+        bool operator==(const Command& other) const;
     };
 
     struct Recorder {

@@ -38,7 +38,8 @@ struct Plugin {
     Clock::time_point d2d_next_frame_time{Clock::now()};
     const std::chrono::duration<double> DEFAULT_UPDATE_INTERVAL{1.0 / 60.0};
     std::chrono::duration<double> d2d_update_interval{DEFAULT_UPDATE_INTERVAL};
-    std::vector<DrawList::Command> painting{}; // render thread
+    std::vector<DrawList::Command> painting{}; // render thread: what the mesh was built from
+    std::vector<DrawList::Command> taken{};    // render thread: the update just taken
     std::mutex last_script_error_mutex{}; // set from both threads
     std::string last_script_error{};
 };
@@ -379,6 +380,7 @@ void on_ref_frame() try {
     if (!g_plugin->has_draw_fns) {
         // Lua reset: release the old scripts' fonts and images.
         g_plugin->painting.clear();
+        g_plugin->taken.clear();
         return;
     }
 
@@ -398,6 +400,7 @@ void on_ref_frame() try {
             return;
         }
         g_plugin->d2d = g_plugin->d3d12->get_d2d().get();
+        g_plugin->painting.clear(); // the new renderer has no mesh yet
 
         auto [w, h] = g_plugin->d2d->surface_size();
         g_plugin->surface_width = w;
@@ -411,7 +414,11 @@ void on_ref_frame() try {
         return;
     }
 
-    const bool update_d2d = g_plugin->drawlist.take(g_plugin->painting);
+    // Most updates of a HUD draw what the last one drew: those keep the mesh built from it.
+    const bool update_d2d = g_plugin->drawlist.take(g_plugin->taken) && g_plugin->taken != g_plugin->painting;
+    if (update_d2d) {
+        std::swap(g_plugin->painting, g_plugin->taken);
+    }
 
     g_plugin->d3d12->render(
         [](D2DPainter& d2d) {
@@ -490,6 +497,8 @@ void on_ref_frame() try {
         },
         update_d2d);
 } catch (const std::exception& e) {
+    // The mesh may not match what was taken: build it again even if the next update draws the same.
+    g_plugin->painting.clear();
     handle_error_message(e.what());
     // g_plugin->ref->functions->log_plugin->error(e.what());
 }

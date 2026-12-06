@@ -2,11 +2,14 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "reframework/API.hpp"
 #include "sol/sol.hpp"
+#include "utf8.h"
 
 #include "D3D12Renderer.hpp"
 #include "DrawList.hpp"
@@ -20,6 +23,7 @@ struct Plugin {
     std::unique_ptr<D3D12Renderer> d3d12{};
     D2DPainter* d2d{};
     std::atomic<bool> has_renderer{};
+    bool renderer_failed{}; // retried after a device reset
     std::atomic<int> surface_width{};
     std::atomic<int> surface_height{};
     std::vector<sol::protected_function> draw_fns{}; // under the Lua lock
@@ -58,6 +62,38 @@ void handle_error_message(const std::string& msg) {
 std::string get_last_script_error() {
     std::scoped_lock _{g_plugin->last_script_error_mutex};
     return g_plugin->last_script_error;
+}
+
+// Only set inside a draw function.
+DrawList::Recorder& commands() {
+    if (g_plugin->cmds == nullptr) {
+        throw std::runtime_error{"d2d drawing functions can only be called from a draw function passed to d2d.register"};
+    }
+    return *g_plugin->cmds;
+}
+
+// Font.new and Image.new return nil for a missing file.
+template <typename T> std::shared_ptr<T> resource_arg(const sol::object& obj, const char* what) {
+    std::shared_ptr<T> resource{};
+    if (obj.is<T>()) {
+        resource = obj.as<std::shared_ptr<T>>();
+    }
+    if (resource == nullptr) {
+        throw std::runtime_error{std::string{"expected a d2d "} + what + ", got nil or another value"};
+    }
+    return resource;
+}
+
+const char* text_arg(const char* text) {
+    if (text == nullptr) {
+        throw std::runtime_error{"expected text, got nil"};
+    }
+    // Checked here so the calling script gets the error, not the render thread.
+    const std::string_view view{text};
+    if (!utf8::is_valid(view.begin(), view.end())) {
+        throw std::runtime_error{"text is not valid UTF-8"};
+    }
+    return text;
 }
 
 auto get_d2d_max_updaterate() {
@@ -135,7 +171,7 @@ void on_ref_lua_state_created(lua_State* l) try {
                 return std::make_shared<D2DFont>(dwrite_factory(), firstparm, size, bold, italic);
             }
         },
-        "measure", &D2DFont::measure);
+        "measure", [](D2DFont& font, const char* text) { return font.measure(text_arg(text)); });
 
     d2d.new_usertype<D2DImage>(
         "Image", sol::meta_function::construct,
@@ -176,37 +212,39 @@ void on_ref_lua_state_created(lua_State* l) try {
 
         return std::make_shared<D2DFont>(dwrite_factory(), name, size, bold, italic);
     };
-    d2d["text"] = [](std::shared_ptr<D2DFont>& font, const char* text, float x, float y, unsigned int color) {
-        g_plugin->cmds->text(font, text, x, y, color);
+    d2d["text"] = [](sol::object font_obj, const char* text, float x, float y, unsigned int color) {
+        auto font = resource_arg<D2DFont>(font_obj, "font");
+        commands().text(font, text_arg(text), x, y, color);
     };
-    d2d["measure_text"] = [](sol::this_state s, std::shared_ptr<D2DFont>& font, const char* text) {
-        auto [w, h] = font->measure(text);
+    d2d["measure_text"] = [](sol::this_state s, sol::object font_obj, const char* text) {
+        auto [w, h] = resource_arg<D2DFont>(font_obj, "font")->measure(text_arg(text));
         sol::variadic_results results{};
         results.push_back(sol::make_object(s, w));
         results.push_back(sol::make_object(s, h));
         return results;
     };
-    d2d["fill_rect"] = [](float x, float y, float w, float h, unsigned int color) { g_plugin->cmds->fill_rect(x, y, w, h, color); };
+    d2d["fill_rect"] = [](float x, float y, float w, float h, unsigned int color) { commands().fill_rect(x, y, w, h, color); };
     d2d["filled_rect"] = d2d["fill_rect"];
     d2d["outline_rect"] = [](float x, float y, float w, float h, float thickness, unsigned int color) {
-        g_plugin->cmds->outline_rect(x, y, w, h, thickness, color);
+        commands().outline_rect(x, y, w, h, thickness, color);
     };
     d2d["rounded_rect"] = [](float x, float y, float w, float h, float rX, float rY, float thickness, unsigned int color) {
-        g_plugin->cmds->rounded_rect(x, y, w, h, rX, rY, thickness, color);
+        commands().rounded_rect(x, y, w, h, rX, rY, thickness, color);
     };
     d2d["fill_rounded_rect"] = [](float x, float y, float w, float h, float rX, float rY, unsigned int color) {
-        g_plugin->cmds->fill_rounded_rect(x, y, w, h, rX, rY, color);
+        commands().fill_rounded_rect(x, y, w, h, rX, rY, color);
     };
     d2d["quad"] = [](float x1, float y1, float x2, float y2, float x3, float y3, float x4, float y4, float thickness, unsigned int color) {
-        g_plugin->cmds->quad(x1, y1, x2, y2, x3, y3, x4, y4, thickness, color);
+        commands().quad(x1, y1, x2, y2, x3, y3, x4, y4, thickness, color);
     };
     d2d["fill_quad"] = [](float x1, float y1, float x2, float y2, float x3, float y3, float x4, float y4, unsigned int color) {
-        g_plugin->cmds->fill_quad(x1, y1, x2, y2, x3, y3, x4, y4, color);
+        commands().fill_quad(x1, y1, x2, y2, x3, y3, x4, y4, color);
     };
     d2d["line"] = [](float x1, float y1, float x2, float y2, float thickness, unsigned int color) {
-        g_plugin->cmds->line(x1, y1, x2, y2, thickness, color);
+        commands().line(x1, y1, x2, y2, thickness, color);
     };
-	d2d["image"] = [](std::shared_ptr<D2DImage>& image, float x, float y, sol::object w_obj, sol::object h_obj, sol::object alpha_obj) {
+	d2d["image"] = [](sol::object image_obj, float x, float y, sol::object w_obj, sol::object h_obj, sol::object alpha_obj) {
+		auto image = resource_arg<D2DImage>(image_obj, "image");
 		auto [w, h] = image->size();
 		float alpha = 1.0f;
 
@@ -222,15 +260,15 @@ void on_ref_lua_state_created(lua_State* l) try {
 			alpha = alpha_obj.as<float>();
 		}
 
-		g_plugin->cmds->image(image, x, y, w, h, alpha);
+		commands().image(image, x, y, w, h, alpha);
 	};
-    d2d["fill_circle"] = [](float x, float y, float r, unsigned int color) { g_plugin->cmds->fill_circle(x, y, r, r, color); };
+    d2d["fill_circle"] = [](float x, float y, float r, unsigned int color) { commands().fill_circle(x, y, r, r, color); };
     d2d["circle"] = [](float x, float y, float r, float thickness, unsigned int color) {
-        g_plugin->cmds->circle(x, y, r, r, thickness, color);
+        commands().circle(x, y, r, r, thickness, color);
     };
-    d2d["fill_oval"] = [](float x, float y, float rX, float rY, unsigned int color) { g_plugin->cmds->fill_circle(x, y, rX, rY, color); };
+    d2d["fill_oval"] = [](float x, float y, float rX, float rY, unsigned int color) { commands().fill_circle(x, y, rX, rY, color); };
     d2d["oval"] = [](float x, float y, float rX, float rY, float thickness, unsigned int color) {
-        g_plugin->cmds->circle(x, y, rX, rY, thickness, color);
+        commands().circle(x, y, rX, rY, thickness, color);
     };
     d2d["pie"] = [](float x, float y, float r, float startAngle, float sweepAngle, unsigned int color, sol::object clockwise_obj) {
         auto clockwise = true;
@@ -238,7 +276,7 @@ void on_ref_lua_state_created(lua_State* l) try {
         if (clockwise_obj.is<bool>()) {
             clockwise = clockwise_obj.as<bool>();
         }
-        g_plugin->cmds->pie(x, y, r, startAngle, sweepAngle, color, clockwise);
+        commands().pie(x, y, r, startAngle, sweepAngle, color, clockwise);
     };
     d2d["outline_pie"] = [](float x, float y, float r, float startAngle, float sweepAngle, float thickness, unsigned int color,
                              sol::object clockwise_obj) {
@@ -247,7 +285,7 @@ void on_ref_lua_state_created(lua_State* l) try {
         if (clockwise_obj.is<bool>()) {
             clockwise = clockwise_obj.as<bool>();
         }
-        g_plugin->cmds->outline_pie(x, y, r, startAngle, sweepAngle, thickness, color, clockwise);
+        commands().outline_pie(x, y, r, startAngle, sweepAngle, thickness, color, clockwise);
     };
     d2d["ring"] = [](float x, float y, float outerR, float innerR, float startAngle, float sweepAngle, unsigned int color,
                       sol::object clockwise_obj) {
@@ -256,7 +294,7 @@ void on_ref_lua_state_created(lua_State* l) try {
         if (clockwise_obj.is<bool>()) {
             clockwise = clockwise_obj.as<bool>();
         }
-        g_plugin->cmds->ring(x, y, outerR, innerR, startAngle, sweepAngle, color, clockwise);
+        commands().ring(x, y, outerR, innerR, startAngle, sweepAngle, color, clockwise);
     };
     d2d["outline_ring"] = [](float x, float y, float outerR, float innerR, float startAngle, float sweepAngle, float thickness,
                               unsigned int color,
@@ -266,7 +304,7 @@ void on_ref_lua_state_created(lua_State* l) try {
         if (clockwise_obj.is<bool>()) {
             clockwise = clockwise_obj.as<bool>();
         }
-        g_plugin->cmds->outline_ring(x, y, outerR, innerR, startAngle, sweepAngle, thickness, color, clockwise);
+        commands().outline_ring(x, y, outerR, innerR, startAngle, sweepAngle, thickness, color, clockwise);
     };
     d2d["surface_size"] = [](sol::this_state s) {
         sol::variadic_results results{};
@@ -302,6 +340,7 @@ void on_ref_device_reset() try {
     g_plugin->drawlist.clear();
     g_plugin->d2d = nullptr;
     g_plugin->d3d12.reset();
+    g_plugin->renderer_failed = false;
 } catch (const std::exception& e) {
     handle_error_message(e.what());
     API::get()->log_error("[reframework-d2d] [on_ref_lua_device_reset] %s", e.what());
@@ -315,9 +354,20 @@ void on_ref_frame() try {
     }
 
     if (g_plugin->d3d12 == nullptr) {
+        if (g_plugin->renderer_failed) {
+            return;
+        }
+
         auto renderer_data = API::get()->param()->renderer_data;
-        g_plugin->d3d12 = std::make_unique<D3D12Renderer>((IDXGISwapChain*)renderer_data->swapchain, (ID3D12Device*)renderer_data->device,
-            (ID3D12CommandQueue*)renderer_data->command_queue);
+        try {
+            g_plugin->d3d12 = std::make_unique<D3D12Renderer>((IDXGISwapChain*)renderer_data->swapchain,
+                (ID3D12Device*)renderer_data->device, (ID3D12CommandQueue*)renderer_data->command_queue);
+        } catch (const std::exception& e) {
+            g_plugin->renderer_failed = true;
+            handle_error_message(e.what());
+            API::get()->log_error("[reframework-d2d] Renderer setup failed, not retrying until the device resets: %s", e.what());
+            return;
+        }
         g_plugin->d2d = g_plugin->d3d12->get_d2d().get();
 
         auto [w, h] = g_plugin->d2d->surface_size();
@@ -432,9 +482,9 @@ void on_begin_rendering() try {
                     sol::script_throw_on_error(g_plugin->lua, std::move(result));
                 }
             } catch (const std::exception& e) {
-                MessageBox(nullptr, e.what(), "[reframework-d2d] [init_fn] error", MB_ICONERROR | MB_OK);
+                // Not a MessageBox: it blocks with the Lua lock held and can open behind the game.
                 handle_error_message(e.what());
-                API::get()->log_error("[reframework-d2d] [on_ref_lua_device_reset] %s", e.what());
+                API::get()->log_error("[reframework-d2d] [init_fn] %s", e.what());
             }
         }
     }

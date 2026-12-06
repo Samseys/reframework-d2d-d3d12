@@ -1,34 +1,65 @@
 #include <stdexcept>
 
+#include "Factories.hpp"
+
 #include "D2DImage.hpp"
 
-D2DImage::D2DImage(ComPtr<IWICImagingFactory> wic, ComPtr<ID2D1DeviceContext> context, std::filesystem::path filepath) {
-    ComPtr<IWICBitmapDecoder> decoder{};
+namespace {
+std::vector<uint8_t> decode(IWICImagingFactory* wic, const std::filesystem::path& filepath, UINT& width, UINT& height) {
+    Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder{};
 
     if (FAILED(wic->CreateDecoderFromFilename(filepath.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder))) {
         throw std::runtime_error{"Failed to create WIC decoder"};
     }
 
-    ComPtr<IWICBitmapFrameDecode> frame{};
+    Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame{};
 
     if (FAILED(decoder->GetFrame(0, &frame))) {
         throw std::runtime_error{"Failed to get frame from WIC decoder"};
     }
 
-    ComPtr<IWICFormatConverter> converter{};
+    Microsoft::WRL::ComPtr<IWICFormatConverter> converter{};
 
     if (FAILED(wic->CreateFormatConverter(&converter))) {
         throw std::runtime_error{"Failed to create WIC format converter"};
     }
 
     if (FAILED(converter->Initialize(
-            frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0.0f, WICBitmapPaletteTypeMedianCut))) {
+            frame.Get(), GUID_WICPixelFormat32bppPRGBA, WICBitmapDitherTypeNone, nullptr, 0.0f, WICBitmapPaletteTypeMedianCut))) {
         throw std::runtime_error{"Failed to initialize WIC format converter"};
     }
 
-    if (FAILED(context->CreateBitmapFromWicBitmap(converter.Get(), nullptr, &m_bitmap))) {
-        throw std::runtime_error{"Failed to create D2D bitmap from WIC bitmap"};
+    if (FAILED(converter->GetSize(&width, &height)) || width == 0 || height == 0) {
+        throw std::runtime_error{"Failed to get image size"};
     }
 
-    m_size = m_bitmap->GetPixelSize();
+    std::vector<uint8_t> pixels((size_t)width * height * 4);
+
+    if (FAILED(converter->CopyPixels(nullptr, width * 4, (UINT)pixels.size(), pixels.data()))) {
+        throw std::runtime_error{"Failed to copy pixels from WIC"};
+    }
+    return pixels;
+}
+} // namespace
+
+D2DImage::D2DImage(ComPtr<IWICImagingFactory> wic, std::filesystem::path filepath) {
+    UINT width{}, height{};
+    auto pixels = decode(wic.Get(), filepath, width, height);
+
+    m_width = width;
+    m_height = height;
+
+    // A file that changed size since can't fill the texture.
+    auto reload = [filepath, width, height]() -> std::vector<uint8_t> {
+        try {
+            UINT w{}, h{};
+            auto pixels = decode(wic_factory(), filepath, w, h);
+            if (w == width && h == height) {
+                return pixels;
+            }
+        } catch (const std::exception&) {
+        }
+        return {};
+    };
+    m_texture = std::make_shared<CpuTexture>(CpuTexture::Format::RGBA8, (int)width, (int)height, std::move(pixels), reload);
 }

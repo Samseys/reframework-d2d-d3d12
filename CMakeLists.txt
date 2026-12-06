@@ -47,7 +47,7 @@ target_include_directories(reframework-d2d PRIVATE
     deps/reframework/include
 )
 target_compile_features(reframework-d2d PRIVATE cxx_std_20)
-target_link_libraries(reframework-d2d PRIVATE utf8cpp sol2::sol2 lua d2d1 dwrite d3d11 d3d12 dxgi d3dcompiler)
+target_link_libraries(reframework-d2d PRIVATE utf8cpp sol2::sol2 lua dwrite d3d12 dxgi d3dcompiler dxguid windowscodecs)
 target_compile_definitions(reframework-d2d PRIVATE NOMINMAX)
 
 install(

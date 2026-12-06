@@ -1,29 +1,31 @@
+#include <algorithm>
+#include <bit>
+#include <cstring>
+#include <exception>
 #include <stdexcept>
 
-#include <d3d11on12.h>
 #include <d3dcompiler.h>
 
 #include "D3D12Shaders.hpp"
+#include "D3D12Util.hpp"
 
 #include "D3D12Renderer.hpp"
+
+namespace {
+constexpr UINT64 MIN_UPLOAD_BUFFER_SIZE = 256 * 1024;
+// Bigger ones are one-offs (an image's first upload): not kept.
+constexpr UINT64 MAX_SPARE_BUFFER_SIZE = 16 * 1024 * 1024;
+constexpr size_t MAX_SPARE_BUFFERS = 4;
+} // namespace
 
 D3D12Renderer::D3D12Renderer(IDXGISwapChain* swapchain_, ID3D12Device* device_, ID3D12CommandQueue* cmd_queue_)
     : m_swapchain{(IDXGISwapChain3*)swapchain_}
     , m_device{device_}
     , m_cmd_queue{cmd_queue_} {
 
-    if (FAILED(D3D11On12CreateDevice(m_device.Get(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, (IUnknown**)m_cmd_queue.GetAddressOf(),
-            1, 0, &m_d3d11_device, &m_d3d11_context, nullptr))) {
-        throw std::runtime_error{"Failed to create D3D11On12 device"};
-    }
-
-    if (FAILED(m_d3d11_device.As(&m_d3d11on12_device))) {
-        throw std::runtime_error{"Failed to query D3D11On12 device"};
-    }
-
     // Create RTV descriptor heap
     D3D12_DESCRIPTOR_HEAP_DESC rtv_desc = {};
-    rtv_desc.NumDescriptors = (int)RTV::COUNT;
+    rtv_desc.NumDescriptors = DXGI_MAX_SWAP_CHAIN_BUFFERS;
     rtv_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     rtv_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
 
@@ -31,21 +33,15 @@ D3D12Renderer::D3D12Renderer(IDXGISwapChain* swapchain_, ID3D12Device* device_, 
         throw std::runtime_error{"Failed to create RTV descriptor heap"};
     }
 
-    // Create SRV descriptor heap
-    D3D12_DESCRIPTOR_HEAP_DESC srv_desc = {};
-    srv_desc.NumDescriptors = 1;
-    srv_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    srv_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-
-    if (FAILED(m_device->CreateDescriptorHeap(&srv_desc, IID_PPV_ARGS(&m_srv_heap)))) {
-        throw std::runtime_error{"Failed to create SRV descriptor heap"};
-    }
-
     // Create back buffer RTVs
     DXGI_SWAP_CHAIN_DESC swapchain_desc{};
 
     if (FAILED(m_swapchain->GetDesc(&swapchain_desc))) {
         throw std::runtime_error{"Failed to get swapchain description"};
+    }
+
+    if (swapchain_desc.BufferCount > DXGI_MAX_SWAP_CHAIN_BUFFERS) {
+        throw std::runtime_error{"Swapchain has more buffers than DXGI allows"};
     }
 
     for (int i = 0; i < swapchain_desc.BufferCount; i++) {
@@ -60,62 +56,37 @@ D3D12Renderer::D3D12Renderer(IDXGISwapChain* swapchain_, ID3D12Device* device_, 
             throw std::runtime_error{"Failed to create command context"};
         }
 
-        if (SUCCEEDED(m_swapchain->GetBuffer((UINT)i, IID_PPV_ARGS(&m_rts[i])))) {
-            m_device->CreateRenderTargetView(m_rts[i].Get(), nullptr, get_cpu_rtv((RTV)i));
+        if (FAILED(m_swapchain->GetBuffer((UINT)i, IID_PPV_ARGS(&m_backbuffers[i])))) {
+            throw std::runtime_error{"Failed to get back buffer"};
         }
+
+        m_device->CreateRenderTargetView(m_backbuffers[i].Get(), nullptr, get_cpu_rtv(i));
     }
 
-    m_frames_in_flight = m_cmd_contexts.size();
+    auto backbuffer_desc = m_backbuffers[0]->GetDesc();
 
-    // Create D2D render target
-    auto& backbuffer = get_rt(RTV::BACKBUFFER_0);
-    auto backbuffer_desc = backbuffer->GetDesc();
+    m_width = (int)backbuffer_desc.Width;
+    m_height = (int)backbuffer_desc.Height;
 
-    m_width = backbuffer_desc.Width;
-    m_height = backbuffer_desc.Height;
+    m_srvs = std::make_unique<SrvHeap>(m_device.Get(), SRV_COUNT);
+    m_retire = std::make_unique<RetireQueue>(m_device.Get());
+    m_textures = std::make_unique<GpuTextures>(m_device.Get(), *m_srvs, *m_retire);
+    m_d2d = std::make_unique<D2DPainter>(m_width, m_height);
 
-    D3D12_RESOURCE_DESC d2d_desc{};
-    d2d_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    d2d_desc.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
-    d2d_desc.Width = backbuffer_desc.Width;
-    d2d_desc.Height = backbuffer_desc.Height;
-    d2d_desc.DepthOrArraySize = 1;
-    d2d_desc.MipLevels = 1;
-    d2d_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    d2d_desc.SampleDesc.Count = 1;
-    d2d_desc.SampleDesc.Quality = 0;
-    d2d_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    create_pipeline(backbuffer_desc.Format);
+}
 
-    D3D12_HEAP_PROPERTIES d2d_heap_props = {};
-    d2d_heap_props.Type = D3D12_HEAP_TYPE_DEFAULT;
-    d2d_heap_props.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
-    d2d_heap_props.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
-
-    D3D12_CLEAR_VALUE clear_value{};
-    clear_value.Format = d2d_desc.Format;
-
-    if (FAILED(m_device->CreateCommittedResource(&d2d_heap_props, D3D12_HEAP_FLAG_NONE, &d2d_desc,
-            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear_value, IID_PPV_ARGS(&m_rts[(int)RTV::D2D])))) {
-        throw std::runtime_error{"Failed to create D2D render target"};
+D3D12Renderer::~D3D12Renderer() {
+    // Give the command contexts priority cleanup before everything else
+    // so any command lists can finish executing before destroying everything
+    for (auto& cmd_context : m_cmd_contexts) {
+        cmd_context->reset();
     }
 
-    m_device->CreateRenderTargetView(m_rts[(int)RTV::D2D].Get(), nullptr, get_cpu_rtv(RTV::D2D));
-    m_device->CreateShaderResourceView(m_rts[(int)RTV::D2D].Get(), nullptr, get_cpu_srv(SRV::D2D));
+    m_cmd_contexts.clear();
+}
 
-    D3D11_RESOURCE_FLAGS res_flags{D3D11_BIND_RENDER_TARGET};
-    if (FAILED(m_d3d11on12_device->CreateWrappedResource(get_rt(RTV::D2D).Get(), &res_flags, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, IID_PPV_ARGS(&m_wrapped_rt)))) {
-        throw std::runtime_error{"Failed to create wrapped render target"};
-    }
-
-    ComPtr<IDXGISurface> dxgi_surface{};
-
-    if (FAILED(m_wrapped_rt.As(&dxgi_surface))) {
-        throw std::runtime_error{"Failed to query DXGI surface"};
-    }
-
-    m_d2d = std::make_unique<D2DPainter>(m_d3d11_device.Get(), dxgi_surface.Get());
-
+void D3D12Renderer::create_pipeline(DXGI_FORMAT rtv_format) {
     // Create root signature.
     D3D12_DESCRIPTOR_RANGE desc_range{};
     desc_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
@@ -136,11 +107,12 @@ D3D12Renderer::D3D12Renderer(IDXGISwapChain* swapchain_, ID3D12Device* device_, 
     root_params[1].DescriptorTable.pDescriptorRanges = &desc_range;
     root_params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
+    // Clamped: an image's edge doesn't blend with the opposite one.
     D3D12_STATIC_SAMPLER_DESC sampler_desc{};
     sampler_desc.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-    sampler_desc.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-    sampler_desc.AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-    sampler_desc.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    sampler_desc.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sampler_desc.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sampler_desc.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     sampler_desc.MipLODBias = 0.0f;
     sampler_desc.MaxAnisotropy = 0;
     sampler_desc.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
@@ -174,7 +146,7 @@ D3D12Renderer::D3D12Renderer(IDXGISwapChain* swapchain_, ID3D12Device* device_, 
     pso_desc.pRootSignature = m_root_signature.Get();
     pso_desc.SampleMask = UINT_MAX;
     pso_desc.NumRenderTargets = 1;
-    pso_desc.RTVFormats[0] = backbuffer_desc.Format;
+    pso_desc.RTVFormats[0] = rtv_format;
     pso_desc.SampleDesc.Count = 1;
     pso_desc.Flags = D3D12_PIPELINE_STATE_FLAG_NONE;
 
@@ -195,9 +167,9 @@ D3D12Renderer::D3D12Renderer(IDXGISwapChain* swapchain_, ID3D12Device* device_, 
     pso_desc.PS = {pixshader_blob->GetBufferPointer(), pixshader_blob->GetBufferSize()};
 
     static D3D12_INPUT_ELEMENT_DESC input_layout[]{
-        {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-        {"COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 16, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(Vertex, x), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(Vertex, u), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, offsetof(Vertex, color), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
     };
 
     pso_desc.InputLayout = {input_layout, 3};
@@ -241,136 +213,158 @@ D3D12Renderer::D3D12Renderer(IDXGISwapChain* swapchain_, ID3D12Device* device_, 
     if (FAILED(m_device->CreateGraphicsPipelineState(&pso_desc, IID_PPV_ARGS(&m_pipeline_state)))) {
         throw std::runtime_error{"Failed to create pipeline state"};
     }
-
-    for (auto i = 0; i < m_frames_in_flight; i++) {
-        auto resources = std::make_unique<RenderResources>();
-        auto& vert_buffer = resources->vert_buffer;
-
-        D3D12_HEAP_PROPERTIES vertbuf_heap_props{};
-        vertbuf_heap_props.Type = D3D12_HEAP_TYPE_UPLOAD;
-        vertbuf_heap_props.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
-        vertbuf_heap_props.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
-
-        D3D12_RESOURCE_DESC vertbuf_desc{};
-        vertbuf_desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        vertbuf_desc.Width = sizeof(Vert) * 6;
-        vertbuf_desc.Height = 1;
-        vertbuf_desc.DepthOrArraySize = 1;
-        vertbuf_desc.MipLevels = 1;
-        vertbuf_desc.Format = DXGI_FORMAT_UNKNOWN;
-        vertbuf_desc.SampleDesc.Count = 1;
-        vertbuf_desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        vertbuf_desc.Flags = D3D12_RESOURCE_FLAG_NONE;
-
-        if (FAILED(m_device->CreateCommittedResource(&vertbuf_heap_props, D3D12_HEAP_FLAG_NONE, &vertbuf_desc,
-                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&vert_buffer)))) {
-            throw std::runtime_error{"Failed to create vertex buffer"};
-        }
-
-        // Upload the verticies.
-        D3D12_RANGE range{};
-        Vert* verts{};
-
-        if (FAILED(vert_buffer->Map(0, &range, (void**)&verts))) {
-            throw std::runtime_error{"Failed to map vertex buffer"};
-        }
-
-        auto w = (float)m_width;
-        auto h = (float)m_height;
-
-        // First triangle (top-left of screen).
-        verts[0] = {0.0f, 0.0f, 0.0f, 0.0f, 0xFFFFFFFF};
-        verts[1] = {w, 0.0f, 1.0f, 0.0f, 0xFFFFFFFF};
-        verts[2] = {0.0f, h, 0.0f, 1.0f, 0xFFFFFFFF};
-
-        // Second triangle (bottom-right of screen).
-        verts[3] = {w, 0.0f, 1.0f, 0.0f, 0xFFFFFFFF};
-        verts[4] = {w, h, 1.0f, 1.0f, 0xFFFFFFFF};
-        verts[5] = {0.0f, h, 0.0f, 1.0f, 0xFFFFFFFF};
-
-        vert_buffer->Unmap(0, &range);
-        m_render_resources.push_back(std::move(resources));
-    }
 }
 
-void D3D12Renderer::render(std::function<void(D2DPainter&)> draw_fn, bool update_d2d) {
-    auto& cmd_context = m_cmd_contexts[m_swapchain->GetCurrentBackBufferIndex() % m_cmd_contexts.size()];
-    auto& resources = m_render_resources[m_swapchain->GetCurrentBackBufferIndex() % m_render_resources.size()];
-    auto& cmd_list = cmd_context->begin();
-    auto& vert_buffer = resources->vert_buffer;
-
-    if (update_d2d) {
-        m_d3d11on12_device->AcquireWrappedResources(m_wrapped_rt.GetAddressOf(), 1);
-        m_d2d->begin();
-        draw_fn(*m_d2d);
-        m_d2d->end();
-        m_d3d11on12_device->ReleaseWrappedResources(m_wrapped_rt.GetAddressOf(), 1);
-        m_d3d11_context->Flush();
+D3D12Renderer::ComPtr<ID3D12Resource> D3D12Renderer::take_upload_buffer(UINT64 size) {
+    auto spare = std::find_if(
+        m_spare_buffers.begin(), m_spare_buffers.end(), [size](const auto& buffer) { return buffer->GetDesc().Width >= size; });
+    if (spare != m_spare_buffers.end()) {
+        auto buffer = std::move(*spare);
+        m_spare_buffers.erase(spare);
+        return buffer;
     }
 
-    auto L = 0.0f;
-    auto R = (float)m_width;
-    auto T = 0.0f;
-    auto B = (float)m_height;
-    float mvp[4][4]{
+    const auto rounded = std::bit_ceil(std::max(size, MIN_UPLOAD_BUFFER_SIZE));
+    return create_upload_buffer(m_device.Get(), rounded <= MAX_SPARE_BUFFER_SIZE ? rounded : size, "an upload buffer");
+}
+
+// Frames already submitted may still draw the previous mesh: its buffer is reused once they're done.
+void D3D12Renderer::release_mesh_buffer() {
+    if (m_mesh_buffer.resource != nullptr) {
+        m_retire->retire([this, buffer = m_mesh_buffer.resource] {
+            if (m_spare_buffers.size() < MAX_SPARE_BUFFERS && buffer->GetDesc().Width <= MAX_SPARE_BUFFER_SIZE) {
+                m_spare_buffers.push_back(buffer);
+            }
+        });
+    }
+    m_mesh_buffer = {};
+}
+
+void D3D12Renderer::upload(ID3D12GraphicsCommandList* cmd_list) {
+    release_mesh_buffer();
+
+    const auto& vertices = m_mesh.vertices();
+    const auto& indices = m_mesh.indices();
+    const auto vertex_bytes = (UINT)(vertices.size() * sizeof(Vertex));
+    const auto index_bytes = (UINT)(indices.size() * sizeof(uint32_t));
+    const auto mesh_bytes = (UINT64)vertex_bytes + index_bytes;
+    const auto texture_bytes = m_textures->upload_size();
+    if (mesh_bytes + texture_bytes == 0) {
+        return;
+    }
+
+    auto buffer = take_upload_buffer(mesh_bytes + texture_bytes);
+    uint8_t* data{};
+    const D3D12_RANGE no_reads{};
+    if (FAILED(buffer->Map(0, &no_reads, (void**)&data))) {
+        throw std::runtime_error{"Failed to map an upload buffer"};
+    }
+    std::memcpy(data, vertices.data(), vertex_bytes);
+    std::memcpy(data + vertex_bytes, indices.data(), index_bytes);
+    m_textures->record_uploads(cmd_list, buffer.Get(), data, mesh_bytes);
+    buffer->Unmap(0, nullptr);
+
+    const auto address = buffer->GetGPUVirtualAddress();
+    m_mesh_buffer.vertices = {address, vertex_bytes, sizeof(Vertex)};
+    m_mesh_buffer.indices = {address + vertex_bytes, index_bytes, DXGI_FORMAT_R32_UINT};
+    if (!indices.empty()) {
+        m_mesh_buffer.batches = m_mesh.batches();
+    }
+    m_mesh_buffer.resource = std::move(buffer);
+}
+
+void D3D12Renderer::draw_mesh(ID3D12GraphicsCommandList* cmd_list, UINT backbuffer) {
+    const auto L = 0.0f;
+    const auto R = (float)m_width;
+    const auto T = 0.0f;
+    const auto B = (float)m_height;
+    const float mvp[4][4]{
         {2.0f / (R - L), 0.0f, 0.0f, 0.0f},
         {0.0f, 2.0f / (T - B), 0.0f, 0.0f},
         {0.0f, 0.0f, 0.5f, 0.0f},
         {(R + L) / (L - R), (T + B) / (B - T), 0.5f, 1.0f},
     };
 
+    const auto backbuffer_resource = m_backbuffers[backbuffer].Get();
+    const auto to_target = transition(backbuffer_resource, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    cmd_list->ResourceBarrier(1, &to_target);
+
+    const auto rtv = get_cpu_rtv(backbuffer);
+    cmd_list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+
     D3D12_VIEWPORT vp{};
-    vp.Width = m_width;
-    vp.Height = m_height;
+    vp.Width = (float)m_width;
+    vp.Height = (float)m_height;
     vp.MinDepth = 0.0f;
     vp.MaxDepth = 1.0f;
-    vp.TopLeftX = vp.TopLeftY = 0;
     cmd_list->RSSetViewports(1, &vp);
 
-    D3D12_RECT sr{};
-    sr.left = 0;
-    sr.top = 0;
-    sr.right = m_width;
-    sr.bottom = m_height;
-    cmd_list->RSSetScissorRects(1, &sr);
+    const D3D12_RECT scissor{0, 0, m_width, m_height};
+    cmd_list->RSSetScissorRects(1, &scissor);
 
-    D3D12_VERTEX_BUFFER_VIEW vbv{};
-    vbv.BufferLocation = vert_buffer->GetGPUVirtualAddress();
-    vbv.SizeInBytes = sizeof(Vert) * 6;
-    vbv.StrideInBytes = sizeof(Vert);
-    cmd_list->IASetVertexBuffers(0, 1, &vbv);
-    cmd_list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D12DescriptorHeap* heaps[] = {m_srvs->heap()};
+    cmd_list->SetDescriptorHeaps(1, heaps);
     cmd_list->SetPipelineState(m_pipeline_state.Get());
     cmd_list->SetGraphicsRootSignature(m_root_signature.Get());
     cmd_list->SetGraphicsRoot32BitConstants(0, 16, mvp, 0);
 
-    const float blend_factor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    cmd_list->OMSetBlendFactor(blend_factor);
+    cmd_list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    cmd_list->IASetVertexBuffers(0, 1, &m_mesh_buffer.vertices);
+    cmd_list->IASetIndexBuffer(&m_mesh_buffer.indices);
 
-    // Draw to the back buffer.
-    auto bb_index = m_swapchain->GetCurrentBackBufferIndex();
-    D3D12_RESOURCE_BARRIER barrier{};
-    D3D12_CPU_DESCRIPTOR_HANDLE rts[1]{};
+    for (const auto& batch : m_mesh_buffer.batches) {
+        if (batch.texture == 0 || batch.index_count == 0) {
+            continue; // a texture that couldn't be made
+        }
+        cmd_list->SetGraphicsRootDescriptorTable(1, {batch.texture});
+        cmd_list->DrawIndexedInstanced(batch.index_count, 1, batch.first_index, 0, 0);
+    }
 
-    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-    barrier.Transition.pResource = m_rts[bb_index].Get();
-    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
-    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    const auto to_present = transition(backbuffer_resource, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+    cmd_list->ResourceBarrier(1, &to_present);
+}
 
-    cmd_list->ResourceBarrier(1, &barrier);
-    rts[0] = get_cpu_rtv((RTV)bb_index);
-    cmd_list->OMSetRenderTargets(1, rts, FALSE, NULL);
-    cmd_list->SetDescriptorHeaps(1, m_srv_heap.GetAddressOf());
+void D3D12Renderer::render(std::function<void(D2DPainter&)> draw_fn, bool update_d2d) {
+    const auto bb_index = m_swapchain->GetCurrentBackBufferIndex();
+    const auto slot = bb_index % m_cmd_contexts.size();
+    auto& cmd_context = *m_cmd_contexts[slot];
+    auto& cmd_list = cmd_context.begin();
 
-    // draw.
-    cmd_list->SetGraphicsRootDescriptorTable(1, get_gpu_srv(SRV::D2D));
-    cmd_list->DrawInstanced(6, 1, 0, 0);
+    // If recording throws, discard the list so the next frame starts clean.
+    struct AbandonOnThrow {
+        D3D12CommandContext& context;
+        int exceptions_before{std::uncaught_exceptions()};
+        ~AbandonOnThrow() {
+            if (std::uncaught_exceptions() > exceptions_before) {
+                context.abandon();
+            }
+        }
+    } abandon_on_throw{cmd_context};
 
-    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
-    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
-    cmd_list->ResourceBarrier(1, &barrier);
+    if (update_d2d && draw_fn) {
+        m_textures->start_update();
+        m_mesh.clear();
+        m_d2d->begin(m_mesh, *m_textures);
+        try {
+            draw_fn(*m_d2d);
+        } catch (...) {
+            // The previous mesh's textures may be freed now: draw nothing until the next update.
+            m_d2d->end();
+            m_mesh.clear();
+            release_mesh_buffer();
+            throw;
+        }
+        m_d2d->end();
+
+        // If this fails, the uploads stay queued for the next update.
+        upload(cmd_list.Get());
+    }
+
+    if (!m_mesh_buffer.batches.empty()) {
+        draw_mesh(cmd_list.Get(), bb_index);
+    }
 
     // end(...) calls Close() on the command list.
-    cmd_context->end(m_cmd_queue.Get());
+    cmd_context.end(m_cmd_queue.Get());
+    m_retire->frame_submitted(m_cmd_queue.Get());
 }

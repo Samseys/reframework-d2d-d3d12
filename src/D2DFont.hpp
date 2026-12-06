@@ -1,15 +1,16 @@
 #pragma once
 
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <tuple>
 
-#include <d2d1.h>
 #include <dwrite.h>
 #include <dwrite_3.h>
 #include <wrl.h>
 
 #include "LruCache.hpp"
+#include "ShapedText.hpp"
 
 class D2DFont {
 public:
@@ -18,7 +19,7 @@ public:
     D2DFont(ComPtr<IDWriteFactory5> dwrite, const std::string& family, int size, bool bold, bool italic);
     D2DFont(ComPtr<IDWriteFactory5> dwrite, std::filesystem::path filepath, const std::string& family, int size, bool bold, bool italic);
 
-    ComPtr<IDWriteTextLayout> layout(const std::string& text);
+    std::shared_ptr<const ShapedText> shape(const std::string& text);
     std::tuple<float, float> measure(const std::string& text);
 
 private:
@@ -26,5 +27,5 @@ private:
     ComPtr<IDWriteFontFile> m_fontFile{};
     ComPtr<IDWriteFontCollection1> m_fontCollection{};
     ComPtr<IDWriteTextFormat> m_format{};
-    LruCache<std::string, ComPtr<IDWriteTextLayout>> m_layouts{100};
+    LruCache<std::string, std::shared_ptr<const ShapedText>> m_shaped{100};
 };

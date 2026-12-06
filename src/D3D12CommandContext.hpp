@@ -13,13 +13,15 @@ public:
     virtual ~D3D12CommandContext() { reset(); }
 
     void reset();
-    void wait(uint32_t ms);
+    void wait();
     ComPtr<ID3D12GraphicsCommandList>& begin();
     void end(ID3D12CommandQueue* queue);
+    void abandon();
 
     [[nodiscard]] bool is_setup() const { return m_is_setup; }
 
 private:
+    ComPtr<ID3D12Device> m_device{};
     ComPtr<ID3D12CommandAllocator> m_cmd_allocator{};
     ComPtr<ID3D12GraphicsCommandList> m_cmd_list{};
     ComPtr<ID3D12Fence> m_fence{};

@@ -93,29 +93,26 @@ D2DFont::D2DFont(
     }
 }
 
-D2DFont::ComPtr<IDWriteTextLayout> D2DFont::layout(const std::string& text) {
-    if (auto l = m_layouts.get(text)) {
-        return (*l).get();
+std::shared_ptr<const ShapedText> D2DFont::shape(const std::string& text) {
+    if (auto shaped = m_shaped.get(text)) {
+        return shaped->get();
     }
 
-    ComPtr<IDWriteTextLayout> l{};
+    ComPtr<IDWriteTextLayout> layout{};
     std::wstring wide_text{};
 
     utf8::utf8to16(text.begin(), text.end(), std::back_inserter(wide_text));
 
-    if (FAILED(m_dwrite->CreateTextLayout(wide_text.c_str(), wide_text.size(), m_format.Get(), 10000.0f, 10000.0f, &l))) {
+    if (FAILED(m_dwrite->CreateTextLayout(wide_text.c_str(), wide_text.size(), m_format.Get(), 10000.0f, 10000.0f, &layout))) {
         throw std::runtime_error{"Failed to create dwrite text layout"};
     }
 
-    m_layouts.put(text, l);
-
-    return l;
+    auto shaped = ShapedText::build(layout.Get());
+    m_shaped.put(text, shaped);
+    return shaped;
 }
 
 std::tuple<float, float> D2DFont::measure(const std::string& text) {
-    DWRITE_TEXT_METRICS metrics{};
-
-    layout(text)->GetMetrics(&metrics);
-
-    return std::make_tuple(metrics.width, metrics.height);
+    auto shaped = shape(text);
+    return std::make_tuple(shaped->width, shaped->height);
 }

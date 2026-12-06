@@ -36,7 +36,9 @@ struct PS_INPUT {
 SamplerState sampler0 : register(s0);
 Texture2D texture0 : register(t0);
 
+// Vertex colors have straight alpha, textures premultiplied, and the blend expects premultiplied.
 float4 main(PS_INPUT input) : SV_TARGET {
-    return input.color * texture0.Sample(sampler0, input.uv);
+    float4 color = float4(input.color.rgb * input.color.a, input.color.a);
+    return color * texture0.Sample(sampler0, input.uv);
 }
 )";

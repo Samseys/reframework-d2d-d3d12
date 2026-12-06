@@ -1,28 +1,22 @@
+#pragma once
+
 #include <memory>
 #include <string>
 #include <tuple>
 #include <vector>
 
-#include <d2d1_3.h>
-#include <d3d11.h>
-#include <dwrite.h>
-#include <dxgi.h>
-#include <wincodec.h>
-#include <wrl.h>
-
 #include "D2DFont.hpp"
 #include "D2DImage.hpp"
+#include "GpuTextures.hpp"
+#include "Mesh.hpp"
+#include "Tessellator.hpp"
 
 class D2DPainter {
 public:
-    template <typename T> using ComPtr = Microsoft::WRL::ComPtr<T>;
+    D2DPainter(int width, int height);
 
-    D2DPainter(ID3D11Device* device, IDXGISurface* surface);
-
-    void begin();
+    void begin(Mesh& mesh, GpuTextures& textures);
     void end();
-
-    void set_color(unsigned int color);
 
     void text(std::shared_ptr<D2DFont>& font, const std::string& text, float x, float y, unsigned int color);
     void fill_rect(float x, float y, float w, float h, unsigned int color);
@@ -44,21 +38,21 @@ public:
     void ring(float centerX, float centerY, float outerRadius, float innerRadius, float startAngle, float sweepAngle, float thickness,
         unsigned int color, bool clockwise);
 
-    auto surface_size() const { return std::make_tuple(m_rt_desc.Width, m_rt_desc.Height); }
-
-    const auto& context() const { return m_context; }
-    const auto& dwrite() const { return m_dwrite; }
-    const auto& wic() const { return m_wic; }
+    auto surface_size() const { return std::make_tuple(m_width, m_height); }
 
 private:
-    ComPtr<ID2D1Factory3> m_d2d1{};
-    ComPtr<ID2D1Device> m_device{};
-    ComPtr<ID2D1DeviceContext> m_context{};
+    void add_ellipse(float centerX, float centerY, float radiusX, float radiusY, int segments);
+    void add_rounded_rect(float x, float y, float w, float h, float radiusX, float radiusY);
+    void stroke(unsigned int color, float thickness, bool closed);
+    void fill(unsigned int color, Tessellator::Triangulation triangulation);
 
-    DXGI_SURFACE_DESC m_rt_desc{};
-    ComPtr<ID2D1Bitmap1> m_rt{};
-    ComPtr<ID2D1SolidColorBrush> m_brush{};
+    Mesh* m_mesh{};
+    GpuTextures* m_textures{};
+    uint64_t m_white{}; // shapes sample this 1x1 white texture
 
-    ComPtr<IDWriteFactory5> m_dwrite{};
-    ComPtr<IWICImagingFactory> m_wic{};
+    std::shared_ptr<CpuTexture> m_white_texture{};
+    Tessellator m_tessellator{};
+    std::vector<Point> m_points{};
+    int m_width{};
+    int m_height{};
 };

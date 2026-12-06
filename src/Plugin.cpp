@@ -7,6 +7,7 @@
 
 #include "D3D12Renderer.hpp"
 #include "DrawList.hpp"
+#include "Factories.hpp"
 
 using API = reframework::API;
 using Clock = std::chrono::high_resolution_clock;
@@ -90,7 +91,7 @@ void on_ref_lua_state_created(lua_State* l) try {
                     return std::shared_ptr<D2DFont>{nullptr};
                 }
 
-                return std::make_shared<D2DFont>(g_plugin->d2d->dwrite(), font_path, family, size, bold, italic);
+                return std::make_shared<D2DFont>(dwrite_factory(), font_path, family, size, bold, italic);
             } else {
                 size = secondparm.as<int>();
 
@@ -112,10 +113,10 @@ void on_ref_lua_state_created(lua_State* l) try {
                         return std::shared_ptr<D2DFont>{nullptr};
                     }
 
-                    return std::make_shared<D2DFont>(g_plugin->d2d->dwrite(), font_path, "", size, bold, italic);
+                    return std::make_shared<D2DFont>(dwrite_factory(), font_path, "", size, bold, italic);
                 }
 
-                return std::make_shared<D2DFont>(g_plugin->d2d->dwrite(), firstparm, size, bold, italic);
+                return std::make_shared<D2DFont>(dwrite_factory(), firstparm, size, bold, italic);
             }
         },
         "measure", &D2DFont::measure);
@@ -131,7 +132,7 @@ void on_ref_lua_state_created(lua_State* l) try {
                 return std::shared_ptr<D2DImage>{nullptr};
             }
 
-            return std::make_shared<D2DImage>(g_plugin->d2d->wic(), g_plugin->d2d->context(), image_path);
+            return std::make_shared<D2DImage>(wic_factory(), image_path);
         },
         "size", &D2DImage::size);
 
@@ -158,7 +159,7 @@ void on_ref_lua_state_created(lua_State* l) try {
             italic = italic_obj.as<bool>();
         }
 
-        return std::make_shared<D2DFont>(g_plugin->d2d->dwrite(), name, size, bold, italic);
+        return std::make_shared<D2DFont>(dwrite_factory(), name, size, bold, italic);
     };
     d2d["text"] = [](std::shared_ptr<D2DFont>& font, const char* text, float x, float y, unsigned int color) {
         g_plugin->cmds->text(font, text, x, y, color);

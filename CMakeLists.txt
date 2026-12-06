@@ -33,9 +33,12 @@ add_library(reframework-d2d SHARED
     src/D2DPainter.cpp
     src/D3D12Renderer.cpp
     src/DrawList.cpp
+    src/Factories.cpp
+    src/GlyphCache.cpp
     src/GpuTextures.cpp
     src/Mesh.cpp
     src/Plugin.cpp
+    src/ShapedText.cpp
     src/Tessellator.cpp
     src/D3D12CommandContext.cpp
 )

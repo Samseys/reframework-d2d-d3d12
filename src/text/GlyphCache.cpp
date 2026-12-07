@@ -4,6 +4,7 @@
 #include <functional>
 
 #include "Factories.hpp"
+#include "Wine.hpp"
 #include "draw/Tessellator.hpp"
 
 #include "text/GlyphCache.hpp"
@@ -17,6 +18,81 @@ size_t GlyphCache::KeyHash::operator()(const Key& k) const {
     h = h * 31 + k.subpixel;
     return h;
 }
+
+namespace {
+struct Bitmap {
+    int left{}, top{}, width{}, height{};
+    std::vector<unsigned char> alpha{};
+};
+
+// The glyph's coverage with its origin subpixel / steps of a pixel right of pixel (0, 0).
+Bitmap rasterize(const DWRITE_GLYPH_RUN& run, DWRITE_RENDERING_MODE1 mode, DWRITE_MEASURING_MODE measuring_mode,
+    DWRITE_GRID_FIT_MODE grid_fit, int subpixel, int steps) {
+    Bitmap b{};
+    ComPtr<IDWriteGlyphRunAnalysis> analysis{};
+    RECT bounds{};
+    if (FAILED(dwrite_factory()->CreateGlyphRunAnalysis(&run, nullptr, mode, measuring_mode, grid_fit, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+            (float)subpixel / steps, 0.0f, &analysis)) ||
+        FAILED(analysis->GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1, &bounds))) {
+        return b;
+    }
+    const int w = std::max<int>(bounds.right - bounds.left, 0);
+    const int h = std::max<int>(bounds.bottom - bounds.top, 0);
+    b.alpha.resize((size_t)w * h);
+    if (w == 0 || h == 0 ||
+        FAILED(analysis->CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &bounds, b.alpha.data(), (UINT32)b.alpha.size()))) {
+        return {};
+    }
+    b.left = bounds.left;
+    b.top = bounds.top;
+    b.width = w;
+    b.height = h;
+    return b;
+}
+
+// Wine rounds the origin to a whole pixel, whatever its fraction. So rasterize steps times wider, with the origin at 0, and
+// average the steps wide columns that each pixel covers once the glyph is shifted by subpixel of them.
+Bitmap rasterize_wide(const DWRITE_GLYPH_RUN& run, DWRITE_RENDERING_MODE1 mode, DWRITE_MEASURING_MODE measuring_mode,
+    DWRITE_GRID_FIT_MODE grid_fit, int subpixel, int steps) {
+    const DWRITE_MATRIX wide{(float)steps, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+    ComPtr<IDWriteGlyphRunAnalysis> analysis{};
+    RECT bounds{};
+    if (FAILED(dwrite_factory()->CreateGlyphRunAnalysis(
+            &run, &wide, mode, measuring_mode, grid_fit, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, 0.0f, 0.0f, &analysis)) ||
+        FAILED(analysis->GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1, &bounds))) {
+        return {};
+    }
+    const int wide_w = std::max<int>(bounds.right - bounds.left, 0);
+    const int h = std::max<int>(bounds.bottom - bounds.top, 0);
+    std::vector<unsigned char> hi((size_t)wide_w * h);
+    if (wide_w == 0 || h == 0 || FAILED(analysis->CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &bounds, hi.data(), (UINT32)hi.size()))) {
+        return {};
+    }
+
+    // Wide column j lands at x = (j + subpixel) / steps.
+    const int first = (int)std::floor((float)(bounds.left + subpixel) / steps);
+    const int last = (int)std::floor((float)(bounds.right - 1 + subpixel) / steps);
+    Bitmap b{};
+    b.left = first;
+    b.top = bounds.top;
+    b.width = last - first + 1;
+    b.height = h;
+    b.alpha.resize((size_t)b.width * h);
+    for (int row = 0; row < h; row++) {
+        for (int x = first; x <= last; x++) {
+            int sum = 0;
+            for (int k = 0; k < steps; k++) {
+                const int j = x * steps + k - subpixel - bounds.left;
+                if (j >= 0 && j < wide_w) {
+                    sum += hi[(size_t)row * wide_w + j];
+                }
+            }
+            b.alpha[(size_t)row * b.width + (x - first)] = (unsigned char)((sum + steps / 2) / steps);
+        }
+    }
+    return b;
+}
+} // namespace
 
 GlyphCache& GlyphCache::get() {
     static GlyphCache cache{};
@@ -115,33 +191,26 @@ const GlyphCache::Glyph& GlyphCache::glyph(
     if (mode == DWRITE_RENDERING_MODE1_DEFAULT || mode == DWRITE_RENDERING_MODE1_OUTLINE || mode == DWRITE_RENDERING_MODE1_ALIASED) {
         mode = DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC;
     }
-    ComPtr<IDWriteGlyphRunAnalysis> analysis{};
-    RECT bounds{};
-    if (SUCCEEDED(dwrite_factory()->CreateGlyphRunAnalysis(&single, nullptr, mode, measuring_mode, grid_fit,
-            DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, (float)subpixel / SUBPIXEL_STEPS, 0.0f, &analysis)) &&
-        SUCCEEDED(analysis->GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1, &bounds))) {
-        const int w = bounds.right - bounds.left;
-        const int h = bounds.bottom - bounds.top;
-        std::vector<unsigned char> alpha((size_t)std::max(w, 0) * std::max(h, 0));
-        int page{}, x{}, y{};
+    const auto bitmap = running_under_wine() ? rasterize_wide(single, mode, measuring_mode, grid_fit, subpixel, SUBPIXEL_STEPS)
+                                             : rasterize(single, mode, measuring_mode, grid_fit, subpixel, SUBPIXEL_STEPS);
+    const int w = bitmap.width;
+    const int h = bitmap.height;
+    int page{}, x{}, y{};
 
-        if (w > 0 && h > 0 &&
-            SUCCEEDED(analysis->CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &bounds, alpha.data(), (UINT32)alpha.size())) &&
-            allocate(w, h, page, x, y)) {
-            auto& tex = *m_pages[page];
-            for (int row = 0; row < h; row++) {
-                std::memcpy(tex.pixels_at(x, y + row), &alpha[(size_t)row * w], w);
-            }
-            tex.mark_dirty({x, y, w, h});
-
-            g.page = page;
-            g.left = bounds.left;
-            g.top = bounds.top;
-            g.width = w;
-            g.height = h;
-            g.uv0 = {(float)x / PAGE_SIZE, (float)y / PAGE_SIZE};
-            g.uv1 = {(float)(x + w) / PAGE_SIZE, (float)(y + h) / PAGE_SIZE};
+    if (w > 0 && h > 0 && allocate(w, h, page, x, y)) {
+        auto& tex = *m_pages[page];
+        for (int row = 0; row < h; row++) {
+            std::memcpy(tex.pixels_at(x, y + row), &bitmap.alpha[(size_t)row * w], w);
         }
+        tex.mark_dirty({x, y, w, h});
+
+        g.page = page;
+        g.left = bitmap.left;
+        g.top = bitmap.top;
+        g.width = w;
+        g.height = h;
+        g.uv0 = {(float)x / PAGE_SIZE, (float)y / PAGE_SIZE};
+        g.uv1 = {(float)(x + w) / PAGE_SIZE, (float)(y + h) / PAGE_SIZE};
     }
 
     // After allocate(), which may release unused faces.

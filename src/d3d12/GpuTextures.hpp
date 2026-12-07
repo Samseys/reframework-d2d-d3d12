@@ -8,8 +8,8 @@
 #include <d3d12.h>
 #include <wrl.h>
 
-#include "CpuTexture.hpp"
-#include "D3D12Util.hpp"
+#include "d3d12/D3D12Util.hpp"
+#include "draw/CpuTexture.hpp"
 
 // Uploads go in the overlay's own command list, so nothing waits on the game's queue.
 class GpuTextures {

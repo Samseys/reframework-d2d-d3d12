@@ -1,7 +1,7 @@
 #include <algorithm>
 #include <utility>
 
-#include "CpuTexture.hpp"
+#include "draw/CpuTexture.hpp"
 
 CpuTexture::CpuTexture(Format format, int width, int height, std::vector<uint8_t> pixels, Loader loader)
     : m_id{s_next_id++}

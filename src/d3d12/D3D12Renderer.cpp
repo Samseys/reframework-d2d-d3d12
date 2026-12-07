@@ -6,10 +6,10 @@
 
 #include <d3dcompiler.h>
 
-#include "D3D12Shaders.hpp"
-#include "D3D12Util.hpp"
+#include "d3d12/D3D12Shaders.hpp"
+#include "d3d12/D3D12Util.hpp"
 
-#include "D3D12Renderer.hpp"
+#include "d3d12/D3D12Renderer.hpp"
 
 namespace {
 constexpr UINT64 MIN_UPLOAD_BUFFER_SIZE = 256 * 1024;

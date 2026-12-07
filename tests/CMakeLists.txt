@@ -5,7 +5,7 @@ project(reframework-d2d-tests CXX)
 
 enable_testing()
 
-add_executable(tessellator_test tessellator_test.cpp ../src/Mesh.cpp ../src/Tessellator.cpp)
+add_executable(tessellator_test tessellator_test.cpp ../src/draw/Mesh.cpp ../src/draw/Tessellator.cpp)
 target_include_directories(tessellator_test PRIVATE ../src)
 target_compile_features(tessellator_test PRIVATE cxx_std_20)
 add_test(NAME tessellator COMMAND tessellator_test)

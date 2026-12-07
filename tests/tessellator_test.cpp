@@ -4,7 +4,7 @@
 #include <numbers>
 #include <vector>
 
-#include "Tessellator.hpp"
+#include "draw/Tessellator.hpp"
 
 namespace {
 int g_failures = 0;

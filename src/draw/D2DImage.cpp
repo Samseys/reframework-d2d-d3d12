@@ -2,7 +2,7 @@
 
 #include "Factories.hpp"
 
-#include "D2DImage.hpp"
+#include "draw/D2DImage.hpp"
 
 namespace {
 std::vector<uint8_t> decode(IWICImagingFactory* wic, const std::filesystem::path& filepath, UINT& width, UINT& height) {

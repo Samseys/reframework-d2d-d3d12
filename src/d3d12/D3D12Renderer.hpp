@@ -8,12 +8,12 @@
 #include <dxgi1_4.h>
 #include <wrl.h>
 
-#include "D3D12CommandContext.hpp"
+#include "d3d12/D3D12CommandContext.hpp"
 
-#include "D2DPainter.hpp"
-#include "D3D12Util.hpp"
-#include "GpuTextures.hpp"
-#include "Mesh.hpp"
+#include "d3d12/D3D12Util.hpp"
+#include "d3d12/GpuTextures.hpp"
+#include "draw/D2DPainter.hpp"
+#include "draw/Mesh.hpp"
 
 // An update builds a mesh; every frame until the next one draws it into the back buffer.
 class D3D12Renderer {

@@ -1,4 +1,4 @@
-#include "Mesh.hpp"
+#include "draw/Mesh.hpp"
 
 void Mesh::clear() {
     m_vertices.clear();

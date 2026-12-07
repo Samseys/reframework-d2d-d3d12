@@ -12,9 +12,9 @@
 #include "sol/sol.hpp"
 #include "utf8.h"
 
-#include "D3D12Renderer.hpp"
-#include "DrawList.hpp"
 #include "Factories.hpp"
+#include "d3d12/D3D12Renderer.hpp"
+#include "draw/DrawList.hpp"
 
 using API = reframework::API;
 using Clock = std::chrono::high_resolution_clock;

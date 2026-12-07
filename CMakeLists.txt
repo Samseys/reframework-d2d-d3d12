@@ -27,21 +27,21 @@ endif()
 
 
 add_library(reframework-d2d SHARED
-    src/CpuTexture.cpp
-    src/D2DFont.cpp
-    src/D2DImage.cpp
-    src/D2DPainter.cpp
-    src/D3D12Renderer.cpp
-    src/DrawList.cpp
     src/Factories.cpp
-    src/FontFallback.cpp
-    src/GlyphCache.cpp
-    src/GpuTextures.cpp
-    src/Mesh.cpp
     src/Plugin.cpp
-    src/ShapedText.cpp
-    src/Tessellator.cpp
-    src/D3D12CommandContext.cpp
+    src/d3d12/D3D12CommandContext.cpp
+    src/d3d12/D3D12Renderer.cpp
+    src/d3d12/GpuTextures.cpp
+    src/draw/CpuTexture.cpp
+    src/draw/D2DImage.cpp
+    src/draw/D2DPainter.cpp
+    src/draw/DrawList.cpp
+    src/draw/Mesh.cpp
+    src/draw/Tessellator.cpp
+    src/text/D2DFont.cpp
+    src/text/FontFallback.cpp
+    src/text/GlyphCache.cpp
+    src/text/ShapedText.cpp
 )
 target_include_directories(reframework-d2d PRIVATE 
     src

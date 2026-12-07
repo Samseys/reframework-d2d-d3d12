@@ -5,11 +5,11 @@
 #include <tuple>
 #include <vector>
 
-#include "D2DFont.hpp"
-#include "D2DImage.hpp"
-#include "GpuTextures.hpp"
-#include "Mesh.hpp"
-#include "Tessellator.hpp"
+#include "d3d12/GpuTextures.hpp"
+#include "draw/D2DImage.hpp"
+#include "draw/Mesh.hpp"
+#include "draw/Tessellator.hpp"
+#include "text/D2DFont.hpp"
 
 class D2DPainter {
 public:

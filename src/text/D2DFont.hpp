@@ -13,7 +13,7 @@
 #include <dwrite_3.h>
 #include <wrl.h>
 
-#include "ShapedText.hpp"
+#include "text/ShapedText.hpp"
 
 class D2DFont {
 public:

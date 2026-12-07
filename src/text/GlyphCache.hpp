@@ -8,10 +8,10 @@
 #include <dwrite_3.h>
 #include <wrl.h>
 
-#include "CpuTexture.hpp"
-#include "GpuTextures.hpp"
-#include "Mesh.hpp"
-#include "ShapedText.hpp"
+#include "d3d12/GpuTextures.hpp"
+#include "draw/CpuTexture.hpp"
+#include "draw/Mesh.hpp"
+#include "text/ShapedText.hpp"
 
 class GlyphCache {
 public:

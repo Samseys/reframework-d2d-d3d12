@@ -6,7 +6,7 @@
 #include <wrl.h>
 
 #include "Factories.hpp"
-#include "FontFallback.hpp"
+#include "text/FontFallback.hpp"
 
 using Microsoft::WRL::ComPtr;
 

@@ -2,9 +2,9 @@
 
 #include "utf8.h"
 
-#include "D2DFont.hpp"
-#include "FontFallback.hpp"
 #include "reframework/API.hpp"
+#include "text/D2DFont.hpp"
+#include "text/FontFallback.hpp"
 
 namespace {
 void use_font_fallback(IDWriteTextFormat* format) {

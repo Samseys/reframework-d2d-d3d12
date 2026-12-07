@@ -4,9 +4,9 @@
 #include <functional>
 
 #include "Factories.hpp"
-#include "Tessellator.hpp"
+#include "draw/Tessellator.hpp"
 
-#include "GlyphCache.hpp"
+#include "text/GlyphCache.hpp"
 
 using Microsoft::WRL::ComPtr;
 

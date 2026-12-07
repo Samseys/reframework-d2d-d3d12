@@ -1,7 +1,7 @@
 #include <algorithm>
 #include <stdexcept>
 
-#include "ShapedText.hpp"
+#include "text/ShapedText.hpp"
 
 namespace {
 class GlyphCollector : public IDWriteTextRenderer {

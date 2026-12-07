@@ -4,7 +4,7 @@
 #include <span>
 #include <vector>
 
-#include "Mesh.hpp"
+#include "draw/Mesh.hpp"
 
 // Every edge gets a 1 px anti-aliasing fringe, centered on it.
 class Tessellator {

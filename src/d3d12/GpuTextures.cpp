@@ -2,9 +2,9 @@
 
 #include "reframework/API.hpp"
 
-#include "D3D12Util.hpp"
+#include "d3d12/D3D12Util.hpp"
 
-#include "GpuTextures.hpp"
+#include "d3d12/GpuTextures.hpp"
 
 namespace {
 UINT64 align_up(UINT64 value, UINT64 alignment) {

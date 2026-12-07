@@ -2,9 +2,9 @@
 #include <cmath>
 #include <numbers>
 
-#include "GlyphCache.hpp"
+#include "text/GlyphCache.hpp"
 
-#include "D2DPainter.hpp"
+#include "draw/D2DPainter.hpp"
 
 namespace {
 constexpr auto PI = std::numbers::pi_v<float>;

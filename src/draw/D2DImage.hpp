@@ -9,7 +9,7 @@
 #include <wincodec.h>
 #include <wrl.h>
 
-#include "CpuTexture.hpp"
+#include "draw/CpuTexture.hpp"
 
 class D2DImage {
 public:

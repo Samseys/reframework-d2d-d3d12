@@ -1,6 +1,6 @@
 #include <stdexcept>
 
-#include "D3D12CommandContext.hpp"
+#include "d3d12/D3D12CommandContext.hpp"
 
 D3D12CommandContext::D3D12CommandContext(ID3D12Device* device, const wchar_t* name) {
     std::scoped_lock _{m_mtx};

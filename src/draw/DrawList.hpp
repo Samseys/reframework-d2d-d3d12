@@ -5,8 +5,8 @@
 #include <string>
 #include <vector>
 
-#include "D2DFont.hpp"
-#include "D2DImage.hpp"
+#include "draw/D2DImage.hpp"
+#include "text/D2DFont.hpp"
 
 class DrawList {
 public:

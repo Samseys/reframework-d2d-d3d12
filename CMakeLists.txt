@@ -51,6 +51,12 @@ target_compile_features(reframework-d2d PRIVATE cxx_std_20)
 target_link_libraries(reframework-d2d PRIVATE utf8cpp sol2::sol2 lua dwrite d3d12 dxgi d3dcompiler dxguid windowscodecs)
 target_compile_definitions(reframework-d2d PRIVATE NOMINMAX)
 
+# Measures src/text/WindowsTables.hpp on Windows; see tools/windows_tables/README.md.
+add_executable(windows_tables EXCLUDE_FROM_ALL tools/windows_tables/windows_tables.cpp)
+target_compile_features(windows_tables PRIVATE cxx_std_20)
+target_compile_definitions(windows_tables PRIVATE NOMINMAX UNICODE)
+target_link_libraries(windows_tables PRIVATE dwrite icu advapi32)
+
 install(
     TARGETS reframework-d2d
     DESTINATION bin

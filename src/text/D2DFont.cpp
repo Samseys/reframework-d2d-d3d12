@@ -144,7 +144,7 @@ std::shared_ptr<const ShapedText> D2DFont::shape(const std::string& text) {
         throw std::runtime_error{"Failed to create dwrite text layout"};
     }
 
-    auto shaped = ShapedText::build(layout.Get());
+    auto shaped = ShapedText::build(layout.Get(), wide_text);
 
     std::scoped_lock _{m_shaped_mutex};
     move_to_current_update();

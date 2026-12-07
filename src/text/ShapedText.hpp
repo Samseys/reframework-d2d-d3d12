@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include <dwrite_3.h>
@@ -38,5 +39,5 @@ struct ShapedText {
     };
     mutable Placement placed{};
 
-    static std::shared_ptr<const ShapedText> build(IDWriteTextLayout* layout);
+    static std::shared_ptr<const ShapedText> build(IDWriteTextLayout* layout, const std::wstring& text);
 };
